@@ -41,10 +41,11 @@ if os.path.exists(dist_dir):
 
 run(['dotnet', 'publish', os.path.join('hops', 'Hops.csproj'), '-c', 'Release', '-o', dist_dir])
 
-# Self-contained, since a Mac has no shared .NET runtime for compute.geometry to use.
+# On Windows compute.geometry uses the .NET that Rhino installs; a Mac has no shared runtime, so it bundles one.
 for project in ['rhino.compute', 'compute.geometry']:
+    self_contained = on_mac or project == 'rhino.compute'
     run(['dotnet', 'publish', os.path.join(project, project + '.csproj'),
-         '-c', 'Release', '--self-contained', 'true', '-o', os.path.join(dist_dir, project)])
+         '-c', 'Release', '--self-contained', str(self_contained).lower(), '-o', os.path.join(dist_dir, project)])
 
 if not args.no_package:
     run([find_yak(), 'build', '--platform', 'mac' if on_mac else 'win'], cwd=dist_dir)
