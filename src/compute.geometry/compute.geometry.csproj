@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
     <UseAppHost>true</UseAppHost>
     <RuntimeFrameworkVersion>10.0.0</RuntimeFrameworkVersion>
+    <!-- Bundled runtimes need the patched release; framework-dependent builds roll forward to the .NET Rhino installs. -->
+    <RuntimeFrameworkVersion Condition="'$(SelfContained)' == 'true'">10.0.14</RuntimeFrameworkVersion>
     <EnableUnsafeBinaryFormatterSerialization>true</EnableUnsafeBinaryFormatterSerialization>
     <RollForward>Major</RollForward>
     <SelfContained>False</SelfContained>
@@ -25,7 +27,6 @@
     <TargetFramework>net10.0</TargetFramework>
     <DefineConstants>LINUX</DefineConstants>
     <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
-    <RuntimeFrameworkVersion Condition="'$(SelfContained)' == 'true'">10.0.14</RuntimeFrameworkVersion>
   </PropertyGroup>
 
   <PropertyGroup Condition="$([MSBuild]::IsOSPlatform(osx))">
