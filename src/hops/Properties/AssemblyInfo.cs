@@ -28,7 +28,7 @@ namespace Hops
             TheAssemblyInfo = this;
         }
 
-        public const string AppVersion = "9.0.1";
+        public const string AppVersion = "9.0.2";
 
         public override Bitmap Icon
         {
