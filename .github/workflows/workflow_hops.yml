@@ -22,7 +22,7 @@ on:
 permissions: {}
 
 env:
-  YAK_URL: https://files.mcneel.com/yak/tools/0.13.0
+  YAK_URL: https://files.mcneel.com/yak/tools/0.19.1
   SIGN: ${{ github.ref == 'refs/heads/9.x' && github.event_name != 'pull_request' }}
 
 jobs:
@@ -56,7 +56,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: package
         run: |
-          curl.exe -fSLo yak.exe "$env:YAK_URL/yak.exe"
+          curl.exe -fSLo yak.exe "$env:YAK_URL/win-x64/yak.exe"
           .\yak.exe version
           cd src\dist
           ..\..\yak.exe build --platform win
@@ -103,7 +103,7 @@ jobs:
         run: src/sign_hops_mac.sh src/dist
       - name: package
         run: |
-          curl -fSLo yak "$YAK_URL/mac/yak"
+          curl -fSLo yak "$YAK_URL/osx-arm64/yak"
           chmod +x yak
           ./yak version
           cd src/dist
