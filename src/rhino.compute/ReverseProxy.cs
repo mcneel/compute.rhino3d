@@ -327,7 +327,7 @@ namespace rhino.compute
             }
         }
 
-        static async Task<HttpResponseMessage> SendProxyRequest(HttpRequest initialRequest, HttpMethod method, string baseurl, string metadata)
+        static async Task<HttpResponseMessage> SendProxyRequest(HttpRequest initialRequest, HttpMethod method, string baseurl, string metadata, string account)
         {
             string proxyUrl = $"{baseurl}{initialRequest.Path}{initialRequest.QueryString}";
 
@@ -341,7 +341,7 @@ namespace rhino.compute
                 // Read in full first, so the timeout covers the child's work and not the client's upload.
                 var body = new System.IO.MemoryStream((int)Math.Clamp(initialRequest.ContentLength ?? 0, 0, int.MaxValue));
                 await initialRequest.Body.CopyToAsync(body, initialRequest.HttpContext.RequestAborted);
-                CopyRequestHeaders(initialRequest, req, metadata);
+                CopyRequestHeaders(initialRequest, req, metadata, account);
                 var content = new ByteArrayContent(body.GetBuffer(), 0, (int)body.Length);
                 if (!string.IsNullOrWhiteSpace(initialRequest.ContentType) &&
                     System.Net.Http.Headers.MediaTypeHeaderValue.TryParse(initialRequest.ContentType, out var parsedContentType))
@@ -355,26 +355,28 @@ namespace rhino.compute
             if (method == HttpMethod.Get)
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, proxyUrl);
-                CopyRequestHeaders(initialRequest, req, metadata);
+                CopyRequestHeaders(initialRequest, req, metadata, account);
                 return await client.SendAsync(req);
             }
 
             throw new System.NotSupportedException("Only GET and POST are currently supported for reverse proxy");
         }
 
-        static void CopyRequestHeaders(HttpRequest from, HttpRequestMessage to, string metadata)
+        static void CopyRequestHeaders(HttpRequest from, HttpRequestMessage to, string metadata, string account)
         {
             if (from.Headers.TryGetValue(API_KEY_HEADER, out var key))
                 to.Headers.TryAddWithoutValidation(API_KEY_HEADER, key.ToString());
-            AddUsageHeaders(from, to, metadata);
+            AddUsageHeaders(from, to, metadata, account);
         }
 
-        // While the usage log is on, what a child needs for a request's usage record: its metadata, and the client's
-        // side of it. From is null for a call rhino.compute makes itself.
-        internal static void AddUsageHeaders(HttpRequest from, HttpRequestMessage to, string metadata)
+        // While the usage log is on, what a child needs for a request's usage record: its metadata, the account it's
+        // billed to, and the client's side of it. From is null for a call rhino.compute makes itself.
+        internal static void AddUsageHeaders(HttpRequest from, HttpRequestMessage to, string metadata, string account)
         {
             if (!string.IsNullOrEmpty(metadata))
                 to.Headers.TryAddWithoutValidation(METADATA_HEADER, metadata);
+            if (!string.IsNullOrEmpty(account))
+                to.Headers.TryAddWithoutValidation(LocalConnections.ACCOUNT_HEADER, account);
             if (!UsageLog)
                 return;
             // The child packs the answer, so the size it records is the size sent; the answer is passed on as is.
@@ -393,21 +395,37 @@ namespace rhino.compute
         {
             if (!UsageLog)
                 return null;
-            var connection = req.HttpContext.Connection;
-            var items = req.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items;
-            int port;
-            if (items != null && items.TryGetValue(NESTED_CALL_PORT, out object cached))
-                port = (int)cached;
-            else
-            {
-                port = ComputeChildren.NestedCallPort(connection.RemoteIpAddress, connection.RemotePort, connection.LocalPort);
-                if (items != null)
-                    items[NESTED_CALL_PORT] = port;
-            }
+            int port = NestedCallPort(req);
             if (port == 0)
                 return EscapedJson(req.Headers[METADATA_HEADER].ToString());
             string caller = req.Headers[LocalConnections.CALLER_HEADER].ToString();
             return caller.Length > 0 ? caller : ComputeChildren.MetadataServedBy(port);
+        }
+
+        // The account a request's usage record gets. From outside, the Rhino-Compute-Account header, and only when
+        // this server is told a front door sets it (Config.TrustAccountHeader): anyone else could name any account.
+        // A nested call gets the account of the request it was made for, as this server noted it.
+        internal static string Account(HttpRequest req)
+        {
+            if (!UsageLog)
+                return null;
+            int port = NestedCallPort(req);
+            if (port == 0)
+                return Config.TrustAccountHeader ? LocalConnections.AccountId(req.Headers[LocalConnections.ACCOUNT_HEADER].ToString()) : null;
+            return ComputeChildren.AccountServedBy(port, LocalConnections.AccountId(req.Headers[LocalConnections.CALLER_ACCOUNT_HEADER].ToString()));
+        }
+
+        // The port of the child that made this request as a nested call, or 0.
+        static int NestedCallPort(HttpRequest req)
+        {
+            var connection = req.HttpContext.Connection;
+            var items = req.HttpContext.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items;
+            if (items != null && items.TryGetValue(NESTED_CALL_PORT, out object cached))
+                return (int)cached;
+            int port = ComputeChildren.NestedCallPort(connection.RemoteIpAddress, connection.RemotePort, connection.LocalPort);
+            if (items != null)
+                items[NESTED_CALL_PORT] = port;
+            return port;
         }
 
         static readonly object NESTED_CALL_PORT = new object();
@@ -450,8 +468,9 @@ namespace rhino.compute
                 using (new ConcurrentRequestTracker())
                 {
                     string metadata = Metadata(req);
-                    using (var child = UsageLog ? ComputeChildren.AcquireChild(metadata, req.Path) : ComputeChildren.AcquireChild())
-                    using (var proxyResponse = await SendProxyRequest(req, method, child.BaseUrl, metadata))
+                    string account = Account(req);
+                    using (var child = UsageLog ? ComputeChildren.AcquireChild(metadata, req.Path, account) : ComputeChildren.AcquireChild())
+                    using (var proxyResponse = await SendProxyRequest(req, method, child.BaseUrl, metadata, account))
                     {
                         ComputeChildren.UpdateLastCall();
                         if (proxyResponse.StatusCode == System.Net.HttpStatusCode.OK)

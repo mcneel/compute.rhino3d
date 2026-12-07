@@ -12,6 +12,8 @@ EnvironmentFile=-/etc/rhino-compute/environment
 ExecStart=/usr/bin/rhino-compute --urls http://0.0.0.0:5000
 Restart=on-failure
 RestartSec=10
+# Lets each compute.geometry child make a cgroup of its own, which Rhino's usage meter counts its CPU by
+Delegate=yes
 
 # Security settings
 NoNewPrivileges=true

@@ -43,9 +43,14 @@ namespace compute.geometry
                 return;
             // Whatever the caller set is replaced, or dropped when the call wasn't made for a billable request.
             request.Headers.Remove(LocalConnections.CALLER_HEADER);
+            request.Headers.Remove(LocalConnections.CALLER_ACCOUNT_HEADER);
             var entry = CpuLedger.Current;
             if (entry?.Billable == true)
+            {
                 request.Headers.TryAddWithoutValidation(LocalConnections.CALLER_HEADER, entry.Metadata is JsonElement metadata ? JsonSerializer.Serialize(metadata) : "{}");
+                if (entry.AccountId != null)
+                    request.Headers.TryAddWithoutValidation(LocalConnections.CALLER_ACCOUNT_HEADER, entry.AccountId);
+            }
         }
 
         static bool IsThisMachine(Uri uri) =>

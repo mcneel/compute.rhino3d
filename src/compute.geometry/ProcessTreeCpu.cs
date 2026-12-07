@@ -6,8 +6,8 @@ using Serilog;
 
 namespace compute.geometry
 {
-    // CPU time of this process plus the processes it starts: its own Job Object on Windows, waited-for
-    // children on Linux, otherwise this process alone.
+    // CPU time of this process plus the processes it starts: its own Job Object on Windows, what Rhino's usage
+    // meter counts on Linux (waited-for children with a Rhino that can't say), otherwise this process alone.
     static class ProcessTreeCpu
     {
         const int JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION = 1;
@@ -15,8 +15,21 @@ namespace compute.geometry
 
         static IntPtr job = IntPtr.Zero;
 
+        // Rhino's count, so both logs of a process have the same totals: seconds, or -1 while it isn't metering.
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        delegate double RhinoCpuSeconds(out int processes);
+        static RhinoCpuSeconds rhinoCpuSeconds;
+
         public static void Initialize()
         {
+            if (OperatingSystem.IsLinux() && rhinoCpuSeconds == null)
+            {
+                string rhinoCore = Path.Combine(RhinoInside.Resolver.RhinoSystemDirectory ?? "", "libRhinoCore.so");
+                if (NativeLibrary.TryLoad(rhinoCore, out IntPtr library) && NativeLibrary.TryGetExport(library, "RhUsageMeterCpuSeconds", out IntPtr export))
+                    rhinoCpuSeconds = Marshal.GetDelegateForFunctionPointer<RhinoCpuSeconds>(export);
+                else
+                    Log.Warning("Metering: Rhino's CPU count isn't available from {Path}; using this process's own, which is coarser than Rhino's usage log and counts only the children it has waited for", rhinoCore);
+            }
             if (!OperatingSystem.IsWindows() || job != IntPtr.Zero)
                 return;
             IntPtr created = CreateJobObject(IntPtr.Zero, null);
@@ -36,6 +49,8 @@ namespace compute.geometry
             {
                 if (job != IntPtr.Zero && QueryInformationJobObject(job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, out var info, Marshal.SizeOf<JobAccounting>(), IntPtr.Zero))
                     return TimeSpan.FromTicks(info.TotalUserTime + info.TotalKernelTime);
+                if (rhinoCpuSeconds != null && rhinoCpuSeconds(out _) is double seconds && seconds >= 0)
+                    return TimeSpan.FromSeconds(seconds);
                 if (OperatingSystem.IsLinux())
                     return LinuxTotal();
             }
@@ -45,11 +60,13 @@ namespace compute.geometry
             return Environment.CpuUsage.TotalTime;
         }
 
-        // This process plus the processes it started that are still running; Windows only.
+        // This process plus the processes it started that are still running; null when that isn't known.
         public static int? ActiveProcesses()
         {
             if (job != IntPtr.Zero && QueryInformationJobObject(job, JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION, out var info, Marshal.SizeOf<JobAccounting>(), IntPtr.Zero))
                 return (int)info.ActiveProcesses;
+            if (rhinoCpuSeconds != null && rhinoCpuSeconds(out int processes) >= 0 && processes >= 0)
+                return processes;
             return null;
         }
 

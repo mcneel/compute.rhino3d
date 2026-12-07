@@ -2,6 +2,7 @@
 {
     using System;
     using Microsoft.AspNetCore.Hosting;
+    using Microsoft.Extensions.Configuration;
     using Microsoft.Extensions.Hosting;
     using Microsoft.Extensions.DependencyInjection;
     using Microsoft.Extensions.Logging;
@@ -222,6 +223,11 @@ changed on an already-deployed server without editing web.config.")]
                 Log.Warning("Configuration: {Warning}", warning);
 
             var host = Host.CreateDefaultBuilder(args)
+                // By default the host watches the current directory, subfolders and all, for changes to appsettings.json,
+                // which makes starting from a large or slow folder (or / in a container) take many seconds.
+                .UseContentRoot(AppContext.BaseDirectory)
+                .ConfigureHostConfiguration(config => config.AddInMemoryCollection(
+                    new[] { new System.Collections.Generic.KeyValuePair<string, string>("hostBuilder:reloadConfigOnChange", "false") }))
                 .UseSerilog()
                 .ConfigureWebHostDefaults(webBuilder =>
                 {
