@@ -3,6 +3,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Serilog;
 using Microsoft.AspNetCore.Builder;
@@ -64,6 +65,11 @@ namespace compute.geometry
             LogVersions();
 
             var host = Host.CreateDefaultBuilder(args)
+                // By default the host watches the current directory, subfolders and all, for changes to appsettings.json,
+                // which makes starting from a large or slow folder (or / in a container) take many seconds.
+                .UseContentRoot(AppContext.BaseDirectory)
+                .ConfigureHostConfiguration(config => config.AddInMemoryCollection(
+                    new[] { new System.Collections.Generic.KeyValuePair<string, string>("hostBuilder:reloadConfigOnChange", "false") }))
                 .ConfigureWebHostDefaults(webBuilder =>
                 {
                     var b = webBuilder.ConfigureKestrel((context, options) =>
