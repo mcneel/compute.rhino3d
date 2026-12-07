@@ -22,6 +22,8 @@ namespace compute.geometry
 
             public bool Billable { get; internal set; }
             public System.Text.Json.JsonElement? Metadata { get; internal set; }
+            // Who the request is billed to, when rhino.compute said; null otherwise.
+            public string AccountId { get; internal set; }
             // All CPU billed to this request, including SharedCpuSeconds.
             public double CpuSeconds { get; internal set; }
             // The part of CpuSeconds that is an even share of CPU used while other billable requests were running.
@@ -105,8 +107,9 @@ namespace compute.geometry
             }
         }
 
-        // Marks the current request billable, with the caller's metadata; it stops counting as running when the scope is disposed.
-        public static BillableScope EnterBillable(System.Text.Json.JsonElement? metadata)
+        // Marks the current request billable, with the caller's metadata and the account it's billed to; it stops
+        // counting as running when the scope is disposed.
+        public static BillableScope EnterBillable(System.Text.Json.JsonElement? metadata, string accountId)
         {
             var entry = current.Value;
             if (entry != null)
@@ -116,6 +119,7 @@ namespace compute.geometry
                     Advance();
                     entry.Billable = true;
                     entry.Metadata = metadata;
+                    entry.AccountId = accountId;
                 }
             }
             return new BillableScope(entry);
@@ -133,6 +137,29 @@ namespace compute.geometry
                 }
             }
             return null;
+        }
+
+        // The account a nested call belongs to: that of the billable requests still running. When they are for
+        // different accounts, the one it claims if one of them has it, else null rather than a guess.
+        public static string NestedAccountId(string claimed)
+        {
+            lock (ledgerLock)
+            {
+                string account = null;
+                bool any = false, differ = false;
+                foreach (var entry in inFlight)
+                {
+                    if (!entry.Billable || entry.Finished)
+                        continue;
+                    if (claimed != null && entry.AccountId == claimed)
+                        return claimed;
+                    if (any && entry.AccountId != account)
+                        differ = true;
+                    account = entry.AccountId;
+                    any = true;
+                }
+                return differ ? null : account;
+            }
         }
 
         public readonly struct BillableScope : IDisposable

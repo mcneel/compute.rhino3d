@@ -18,6 +18,33 @@ namespace compute.geometry
         public const string CALLER_HEADER = "Rhino-Compute-Caller";
 
         /// <summary>
+        /// The account a request is billed to, for its usage record. rhino.compute sets it on what it sends a child:
+        /// from a front door it's told to trust, or for a nested call, from the request that call was made for.
+        /// What any other caller sends under this name is never used.
+        /// </summary>
+        public const string ACCOUNT_HEADER = "Rhino-Compute-Account";
+
+        /// <summary>
+        /// With <see cref="CALLER_HEADER"/>: the account of the request the call was made for. It only says which of
+        /// the requests its process is serving, so it's used when it is the account of one of them.
+        /// </summary>
+        public const string CALLER_ACCOUNT_HEADER = "Rhino-Compute-Caller-Account";
+
+        /// <summary>An account id as a header carries it: up to 128 visible ASCII characters. Null for anything else.</summary>
+        public static string AccountId(string header)
+        {
+            string id = header?.Trim();
+            if (string.IsNullOrEmpty(id) || id.Length > 128)
+                return null;
+            foreach (char c in id)
+            {
+                if (c <= ' ' || c >= 127)
+                    return null;
+            }
+            return id;
+        }
+
+        /// <summary>
         /// On compute.geometry's /healthcheck answer while its usage log is on, so rhino.compute, which waits for that
         /// answer before sending a child requests, passes on what usage records need.
         /// </summary>

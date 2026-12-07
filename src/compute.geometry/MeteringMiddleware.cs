@@ -63,7 +63,7 @@ namespace compute.geometry
                 }
                 try
                 {
-                    using (CpuLedger.EnterBillable(RequestMetadata.For(context)))
+                    using (CpuLedger.EnterBillable(RequestMetadata.For(context), RequestMetadata.AccountFor(context)))
                         await next(context);
                 }
                 finally
@@ -119,6 +119,34 @@ namespace compute.geometry
             return context.Request.Headers.TryGetValue(LocalConnections.CALLER_HEADER, out var caller)
                 ? Parse(caller.ToString())
                 : CpuLedger.OldestBillableMetadata();
+        }
+
+        // The account a request is billed to. Only rhino.compute, which started this process, is believed: a script
+        // here can reach this port too, with any header. A nested call made straight to this process takes the
+        // account of the request it was made for.
+        public static string AccountFor(HttpContext context)
+        {
+            if (FromSelf(context))
+                return CpuLedger.NestedAccountId(LocalConnections.AccountId(context.Request.Headers[LocalConnections.CALLER_ACCOUNT_HEADER].ToString()));
+            return FromParent(context) ? LocalConnections.AccountId(context.Request.Headers[LocalConnections.ACCOUNT_HEADER].ToString()) : null;
+        }
+
+        static readonly object FROM_PARENT = new object();
+
+        static bool FromParent(HttpContext context)
+        {
+            var parents = Shutdown.ParentProcesses;
+            if (!(parents?.Count > 0))
+                return false;
+            var items = context.Features.Get<Microsoft.AspNetCore.Connections.Features.IConnectionItemsFeature>()?.Items;
+            if (items != null && items.TryGetValue(FROM_PARENT, out object cached))
+                return (bool)cached;
+            var connection = context.Connection;
+            bool fromParent = LocalConnections.FromThisMachine(connection.RemoteIpAddress) &&
+                LocalConnections.OpenedBy(connection.RemotePort, connection.LocalPort, parents.Keys, orStartedBy: false) != null;
+            if (items != null)
+                items[FROM_PARENT] = fromParent;
+            return fromParent;
         }
 
         public static JsonElement? Parse(string header)

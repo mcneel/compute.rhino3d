@@ -142,6 +142,14 @@ namespace rhino.compute
         public static int McpMaxSessions { get; private set; }
 
         /// <summary>
+        /// RHINO_COMPUTE_TRUST_ACCOUNT_HEADER: true when every request reaches this server through a front door
+        /// that checks who is calling and sets the Rhino-Compute-Account header itself. The account then goes
+        /// into the request's usage record as accountId. Default false: the header is ignored, since any caller
+        /// could name any account.
+        /// </summary>
+        public static bool TrustAccountHeader { get; private set; }
+
+        /// <summary>
         /// Loads config from environment variables (or uses defaults).
         /// </summary>
         public static void Load()
@@ -195,6 +203,7 @@ namespace rhino.compute
             }
             McpSessionTimeout = GetEnvironmentVariable(RHINO_COMPUTE_MCP_SESSION_TIMEOUT, 3600);
             McpMaxSessions = GetEnvironmentVariable(RHINO_COMPUTE_MCP_MAX_SESSIONS, 32);
+            TrustAccountHeader = GetEnvironmentVariable(RHINO_COMPUTE_TRUST_ACCOUNT_HEADER, false);
 
 #if DEBUG
             Debug = true;
@@ -223,6 +232,7 @@ namespace rhino.compute
         const string RHINO_MCP_AUTOSTART_PORT = "RHINO_MCP_AUTOSTART_PORT";
         const string RHINO_COMPUTE_MCP_SESSION_TIMEOUT = "RHINO_COMPUTE_MCP_SESSION_TIMEOUT";
         const string RHINO_COMPUTE_MCP_MAX_SESSIONS = "RHINO_COMPUTE_MCP_MAX_SESSIONS";
+        const string RHINO_COMPUTE_TRUST_ACCOUNT_HEADER = "RHINO_COMPUTE_TRUST_ACCOUNT_HEADER";
 
         // Bounds for ChildStartupTimeout. The floor is well below any realistic Rhino
         // load time and exists only to reject 0/negative; the ceiling is an hour, past

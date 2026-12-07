@@ -17,7 +17,8 @@ namespace compute.geometry
     // file for the day (UTC), so processes never share a file; a later day's file starts with a "continued" record. Each
     // record has a sequence number, so a reader stores a record once however often it reads the file.
     // When the drive runs low, the oldest files are deleted to keep the newest records, and if that isn't enough,
-    // records are skipped until there's space again; a "removed" or "gap" record says what was lost.
+    // records are skipped until there's space again; a "removed" or "gap" record says what was lost. A "gap" record
+    // with "reason":"unwritable" counts records dropped while the folder couldn't be written at all.
     // Fields are only ever added (bumping VERSION), never renamed, so readers can handle every version.
     static class UsageLog
     {
@@ -46,6 +47,7 @@ namespace compute.geometry
         static bool failing;
         static DateTime retryUtc;
         static long dropped;
+        static DateTime droppedSinceUtc;
         static DateTime diskCheckedUtc;
         static bool diskLow;
         static long skipped;
@@ -60,7 +62,24 @@ namespace compute.geometry
         // Identifies this process's records, with its pid, in file names. It's when the operating system started the process,
         // to the second, as in the names of Rhino's usage log files, so that both logs of a process carry the same name.
         // (Main starts a moment later, sometimes in the next second.)
-        public static string ProcessStart => processStartUtc.ToString("yyyyMMddTHHmmss", CultureInfo.InvariantCulture);
+        public static string ProcessStart => processStartUtc.ToString(PROCESS_START_FORMAT, CultureInfo.InvariantCulture);
+
+        const string PROCESS_START_FORMAT = "yyyyMMddTHHmmss";
+        // Set by Rhino's usage meter, when it meters, to "<pid>-<process start>" as in its files' names.
+        const string RHINO_USAGE_LOG_ID = "RHINO_USAGE_LOG_ID";
+
+        // Linux works a process's start out from its clocks, so Rhino can name the second before or after this one.
+        static DateTime AsRhinoNamesIt(DateTime startUtc)
+        {
+            string id = Environment.GetEnvironmentVariable(RHINO_USAGE_LOG_ID);
+            string pid = Environment.ProcessId.ToString(CultureInfo.InvariantCulture) + "-";
+            if (id != null && id.StartsWith(pid, StringComparison.Ordinal)
+                && DateTime.TryParseExact(id.Substring(pid.Length), PROCESS_START_FORMAT, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTime rhinoUtc)
+                && rhinoUtc.ToString(PROCESS_START_FORMAT, CultureInfo.InvariantCulture) != startUtc.ToString(PROCESS_START_FORMAT, CultureInfo.InvariantCulture))
+                return rhinoUtc;
+            return startUtc;
+        }
 
         public static bool Recording { get; private set; }
 
@@ -72,11 +91,11 @@ namespace compute.geometry
                     return;
                 double cpuBefore = CpuLedger.BeginLog();
                 using (var process = Process.GetCurrentProcess())
-                    processStartUtc = process.StartTime.ToUniversalTime();
+                    processStartUtc = AsRhinoNamesIt(process.StartTime.ToUniversalTime());
                 lock (appendLock)
                     fileDay = DateTime.UtcNow.Date;
                 Recording = true;
-                Append(seq => new
+                Append(essential: true, build: seq => new
                 {
                     v = VERSION,
                     kind = "startup",
@@ -122,6 +141,7 @@ namespace compute.geometry
                 time = startUtc,
                 groupId = Config.GroupId,
                 sub = Config.TokenSubject,
+                accountId = cpu.AccountId,
                 requestId,
                 pid = Environment.ProcessId,
                 method,
@@ -162,7 +182,7 @@ namespace compute.geometry
                     overheadTimer = null;
                 }
                 var (idleCpuSeconds, requests, totalCpuSeconds) = CpuLedger.TakeOverhead();
-                Append(seq => new
+                Append(essential: kind == "shutdown", build: seq => new
                 {
                     v = VERSION,
                     kind,
@@ -183,12 +203,14 @@ namespace compute.geometry
             }
         }
 
-        // Numbered and queued under one lock, so records reach the file in sequence order.
-        static void Append(Func<long, object> build)
+        // Numbered and queued under one lock, so records reach the file in sequence order. Essential: written even
+        // while records are skipped for lack of room, as the startup and shutdown records are: there are few of them,
+        // and a file says little without them.
+        static void Append(Func<long, object> build, bool essential = false)
         {
             lock (appendLock)
             {
-                if (!Recording || !PrepareFile())
+                if (!Recording || !PrepareFile(essential))
                     return;
                 long seq = ++nextSeq;
                 WriteToFile(JsonSerializer.Serialize(build(seq), JSON_OPTIONS));
@@ -197,7 +219,7 @@ namespace compute.geometry
 
         // Under appendLock, before a record for the file: starts a new file when the day changes, and keeps the drive
         // from filling. False when the record has to be skipped for lack of space.
-        static bool PrepareFile()
+        static bool PrepareFile(bool essential)
         {
             var now = DateTime.UtcNow;
             if (now.Date != fileDay)
@@ -223,7 +245,7 @@ namespace compute.geometry
                 diskCheckedUtc = now;
                 CheckDisk(now);
             }
-            if (diskLow)
+            if (diskLow && !essential)
             {
                 skipped++;
                 return false;
@@ -239,8 +261,14 @@ namespace compute.geometry
         {
             string directory = Config.UsageLogPath;
             long minimum = Config.UsageLogMinFreeBytes;
-            long free = FreeSpace(directory);
+            long free = FreeSpace(directory, out long size);
             if (free < 0)
+                return;
+            // As Rhino's log: a minimum the whole drive couldn't meet is a mistake, since deleting every file wouldn't
+            // reach it. The default stands in, and on a drive smaller than that there is no minimum.
+            if (minimum >= size)
+                minimum = Config.UsageLogDefaultMinFreeBytes;
+            if (minimum >= size)
                 return;
             if (free < minimum)
             {
@@ -263,7 +291,7 @@ namespace compute.geometry
                         from = removed.From,
                         to = removed.To,
                     });
-                    free = FreeSpace(directory);
+                    free = FreeSpace(directory, out _);
                 }
             }
             if (free >= 0 && free < minimum)
@@ -335,9 +363,10 @@ namespace compute.geometry
             return (files, bytes, from, to);
         }
 
-        // Free space on the drive holding directory, or -1 if it can't be found.
-        static long FreeSpace(string directory)
+        // Free space on the drive holding directory, with the drive's size, or -1 if it can't be found.
+        static long FreeSpace(string directory, out long size)
         {
+            size = 0;
             try
             {
                 string path = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -353,6 +382,7 @@ namespace compute.geometry
                         matched = root.Length;
                     }
                 }
+                size = drive?.TotalSize ?? 0;
                 return drive?.AvailableFreeSpace ?? -1;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
@@ -371,7 +401,8 @@ namespace compute.geometry
                 if (unwritten.Count > MAX_UNWRITTEN)
                 {
                     unwritten.Dequeue();
-                    dropped++;
+                    if (dropped++ == 0)
+                        droppedSinceUtc = DateTime.UtcNow;
                 }
                 TryWrite(force: false);
             }
@@ -400,7 +431,24 @@ namespace compute.geometry
                 if (failing)
                 {
                     if (dropped > 0)
+                    {
                         Log.Warning("Usage log: writing to {Path} again; {Dropped} usage records were lost while writing was failing", directory, dropped);
+                        // The log says so too, for whoever totals it.
+                        writer.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            v = VERSION,
+                            kind = "gap",
+                            seq = ++nextSeq,
+                            time = droppedSinceUtc,
+                            groupId = Config.GroupId,
+                            sub = Config.TokenSubject,
+                            pid = Environment.ProcessId,
+                            wallSeconds = Math.Round((DateTime.UtcNow - droppedSinceUtc).TotalSeconds, 3),
+                            skipped = dropped,
+                            reason = "unwritable",
+                        }, JSON_OPTIONS));
+                        writer.Flush();
+                    }
                     else
                         Log.Information("Usage log: writing to {Path} again; no usage records were lost", directory);
                     failing = false;

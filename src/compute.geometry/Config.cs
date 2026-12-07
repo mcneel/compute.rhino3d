@@ -107,10 +107,12 @@ namespace compute.geometry
         public static string UsageLogPath { get; private set; }
 
         /// <summary>
-        /// Free space to keep on the usage log's drive, as Rhino's own log does by default. Below it, the oldest usage
-        /// files are deleted to make room for new records.
+        /// Free space to keep on the usage log's drive: RHINO_USAGE_METER_MIN_FREE_MB, the setting Rhino's own log
+        /// reads, and 1 GB without it. Below it, the oldest usage files are deleted to make room for new records.
         /// </summary>
-        public static long UsageLogMinFreeBytes { get; } = 1024L * 1024 * 1024;
+        public static long UsageLogMinFreeBytes { get; private set; } = UsageLogDefaultMinFreeBytes;
+
+        public const long UsageLogDefaultMinFreeBytes = 1024L * 1024 * 1024;
 
         /// <summary>
         /// The core-hour billing group (team) in RHINO_TOKEN, recorded with every usage record; null without a token
@@ -199,6 +201,8 @@ namespace compute.geometry
         const string RHINO_COMPUTE_ENABLE_SCRIPTING = "RHINO_COMPUTE_ENABLE_SCRIPTING";
         // Set by Rhino's usage meter, when it meters, to its log's folder.
         const string RHINO_USAGE_LOG_FOLDER = "RHINO_USAGE_LOG_FOLDER";
+        // One of the usage meter's own settings, which this log follows.
+        const string RHINO_USAGE_METER_MIN_FREE_MB = "RHINO_USAGE_METER_MIN_FREE_MB";
         const string RHINO_COMPUTE_COMPRESSION = "RHINO_COMPUTE_COMPRESSION";
         const string RHINO_TOKEN = "RHINO_TOKEN";
 
@@ -222,6 +226,10 @@ namespace compute.geometry
             if (!startedByMeteredRhino && !string.IsNullOrEmpty(folder))
             {
                 UsageLogPath = folder;
+                // As Rhino reads it: a whole number of megabytes, and nothing larger than any drive holds.
+                string minFree = Environment.GetEnvironmentVariable(RHINO_USAGE_METER_MIN_FREE_MB)?.Trim();
+                if (!string.IsNullOrEmpty(minFree) && minFree.Length <= 15 && minFree.All(char.IsAsciiDigit) && long.Parse(minFree) <= 1L << 40)
+                    UsageLogMinFreeBytes = 1024L * 1024 * long.Parse(minFree);
                 int logged = warnings.Count;
                 ReadToken(token);
                 foreach (string warning in warnings.Skip(logged))

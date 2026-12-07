@@ -28,6 +28,10 @@ RHINO_COMPUTE_CREATE_HEADLESS_DOC=true
 # Maximum concurrent MCP sessions (default 32)
 # RHINO_COMPUTE_MCP_MAX_SESSIONS=32
 
+# Only behind a front door that checks who is calling and sets the Rhino-Compute-Account header itself, on a server
+# nothing else can reach: record that account as accountId in each request's usage record (default false: ignored)
+# RHINO_COMPUTE_TRUST_ACCOUNT_HEADER=true
+
 # Optional: Write out logs
 RHINO_COMPUTE_LOG_PATH=/var/log/rhino-compute
 # RHINO_COMPUTE_LOG_RETAIN_DAYS=30

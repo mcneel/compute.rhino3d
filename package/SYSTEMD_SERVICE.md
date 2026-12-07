@@ -135,6 +135,25 @@ All rhino-compute command-line options can be used in the systemd service:
 - `--max-request-size <bytes>`: Max request body size (default: 52428800)
 - `--load-grasshopper <true|false>`: Load Grasshopper plugin (default: true)
 
+## Usage Metering
+
+With `RHINO_USAGE_METER=1` in `/etc/rhino-compute/environment`, Rhino records the CPU each compute.geometry child
+uses, and compute.geometry records each billable request beside it, in `/var/lib/rhino3d/usage` (the `rhino3d`
+package creates the folder). Without it nothing is recorded and the service behaves as before.
+
+The service file sets `Delegate=yes`, which lets each child make a cgroup of its own, so the kernel counts its CPU
+exactly, with every process it starts (`"cpuSource":"cgroup"` in a usage log's start record). If a customized
+service file drops `Delegate=yes`, metering still works but reads `/proc` instead (`"cpuSource":"proc"`), which
+misses a process whose parent exits first.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `RHINO_USAGE_METER` | `1`, `true`, `yes` or `on` turns metering on | off |
+| `RHINO_USAGE_METER_FOLDER` | Another folder for the usage logs; if it can't be written the default is used | `/var/lib/rhino3d/usage` |
+| `RHINO_USAGE_METER_CHECKPOINT_SECONDS` | Seconds between Rhino's records, 5 to 300 | 60 |
+| `RHINO_USAGE_METER_MIN_FREE_MB` | Free space to keep on the logs' drive; below it the oldest finished logs are deleted | 1024 |
+| `RHINO_COMPUTE_TRUST_ACCOUNT_HEADER` | `true` only behind a front door that sets `Rhino-Compute-Account` itself: records it as `accountId` | false |
+
 ## MCP Endpoint
 
 With `RHINO_MCP_AUTOSTART_PORT` set in `/etc/rhino-compute/environment`, rhino.compute serves the

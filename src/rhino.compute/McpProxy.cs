@@ -68,6 +68,7 @@ namespace rhino.compute
             public int ListenerPort;   // the document's listener in that child
             public DateTime LastSeen;
             public string Metadata;    // while the usage log is on: initialize's, for calls that send none
+            public string Account;     // likewise: the account that opened it, the only one that may use it
         }
 
         // While the usage log is on, calls go through the child's compute.geometry, which measures and records them.
@@ -141,7 +142,8 @@ namespace rhino.compute
                 await res.WriteAsJsonAsync(new { error = $"DELETE /mcp needs the {SessionHeader} header of the session to close." });
                 return;
             }
-            if (!sessions.TryRemove(sessionId, out var session))
+            if (!sessions.TryGetValue(sessionId, out var session) || !OwnedBy(session, Metered ? ReverseProxyModule.Account(req) : null)
+                || !sessions.TryRemove(sessionId, out session))
             {
                 res.StatusCode = StatusCodes.Status404NotFound;
                 await res.WriteAsJsonAsync(new { error = "Session not found." });
@@ -150,6 +152,16 @@ namespace rhino.compute
             await CloseSessionAsync(session, "closed by client", req.HttpContext.RequestAborted, req);
             res.StatusCode = StatusCodes.Status200OK;
             await res.WriteAsJsonAsync(new { closed = sessionId });
+        }
+
+        // Only the account that opened a session may use or close it; to any other caller it doesn't exist. Where
+        // requests have no account (the usage log off, or no front door to trust), nothing changes.
+        static bool OwnedBy(McpSession session, string account)
+        {
+            if (string.Equals(session.Account, account, StringComparison.Ordinal))
+                return true;
+            Log.Warning("MCP session {Session} refused: the caller isn't the account that opened it", Abbrev(session.Id));
+            return false;
         }
 
         static async Task HandlePost(HttpRequest req, HttpResponse res)
@@ -201,6 +213,7 @@ namespace rhino.compute
             bool isInitialize = method == "initialize";
             string sessionId = GetSessionId(req);
             string metadata = Metered ? ReverseProxyModule.Metadata(req) : null;
+            string account = Metered ? ReverseProxyModule.Account(req) : null;
             McpSession session = null;
             bool newSession = false;
             bool openInChild = false;
@@ -212,6 +225,12 @@ namespace rhino.compute
                 if (sessionId != null)
                 {
                     // 404 is the spec's signal to start over with a new initialize.
+                    if (sessions.TryGetValue(sessionId, out session) && !OwnedBy(session, account))
+                    {
+                        await WriteRpcErrorAsync(res, StatusCodes.Status404NotFound, requestId, -32001,
+                            "Session not found or expired. Start a new session with initialize and no " + SessionHeader + " header.");
+                        return;
+                    }
                     if (!sessions.TryGetValue(sessionId, out session) || !ComputeChildren.TryLeaseChild(session.ChildPort, session.ChildPid, out lease))
                     {
                         if (session != null && sessions.TryRemove(sessionId, out _))
@@ -272,6 +291,7 @@ namespace rhino.compute
                             ChildPid = childPid,
                             LastSeen = DateTime.Now,
                             Metadata = metadata,
+                            Account = account,
                         };
                         targetPort = 0;
                         if (Metered)
@@ -304,9 +324,11 @@ namespace rhino.compute
 
                 // Counts as pool activity, like any proxied request, so the idle span sees it.
                 ComputeChildren.UpdateLastCall();
+                if (Metered)
+                    ComputeChildren.Serving(lease, metadata, "/mcp", account);
 
                 using var upstream = Metered
-                    ? ChildCall(req, lease.Port, body, metadata, session?.Id, targetPort, open: openInChild)
+                    ? ChildCall(req, lease.Port, body, metadata, account, session?.Id, targetPort, open: openInChild)
                     : new HttpRequestMessage(HttpMethod.Post, $"http://localhost:{targetPort}/");
                 if (!Metered)
                 {
@@ -382,7 +404,7 @@ namespace rhino.compute
         // While the usage log is on: a call as the child's compute.geometry takes it (see McpForwarding), for the
         // listener on listenerPort, or opening a session first, or closing the session on close. From is the client's
         // request, or null for a call rhino.compute makes itself.
-        static HttpRequestMessage ChildCall(HttpRequest from, int childPort, byte[] body, string metadata, string sessionId, int listenerPort, bool open = false, int close = 0)
+        static HttpRequestMessage ChildCall(HttpRequest from, int childPort, byte[] body, string metadata, string account, string sessionId, int listenerPort, bool open = false, int close = 0)
         {
             var message = new HttpRequestMessage(HttpMethod.Post, $"http://localhost:{childPort}{McpForwarding.PATH}") { Content = new ByteArrayContent(body) };
             message.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
@@ -390,7 +412,7 @@ namespace rhino.compute
                 message.Headers.TryAddWithoutValidation("RhinoComputeKey", Config.ApiKey);
             if (from != null && from.Headers.TryGetValue("Accept", out var accept))
                 message.Headers.TryAddWithoutValidation("Accept", accept.ToArray());
-            ReverseProxyModule.AddUsageHeaders(from, message, metadata);
+            ReverseProxyModule.AddUsageHeaders(from, message, metadata, account);
             if (sessionId != null)
                 message.Headers.TryAddWithoutValidation(McpForwarding.SESSION_HEADER, McpForwarding.SessionKey(sessionId));
             if (open)
@@ -483,10 +505,11 @@ namespace rhino.compute
                 if (!ComputeChildren.IsChildAlive(session.ChildPort, session.ChildPid))
                     return;
                 string metadata = from == null ? null : ReverseProxyModule.Metadata(from);
+                string account = from == null ? null : ReverseProxyModule.Account(from);
                 try
                 {
                     using var close = ChildCall(from, session.ChildPort, Array.Empty<byte>(), string.IsNullOrEmpty(metadata) ? session.Metadata : metadata,
-                        session.Id, 0, close: session.ListenerPort);
+                        string.IsNullOrEmpty(account) ? session.Account : account, session.Id, 0, close: session.ListenerPort);
                     using var response = await client.SendAsync(close, ct);
                     if (!response.IsSuccessStatusCode)
                         Log.Warning("Closing the document of MCP session {Session} failed: {Status} {Body}", Abbrev(session.Id), (int)response.StatusCode,

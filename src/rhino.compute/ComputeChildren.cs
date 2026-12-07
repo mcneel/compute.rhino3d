@@ -113,14 +113,27 @@ namespace rhino.compute
         /// For the usage log: as <see cref="AcquireChild()"/>, also noting the request's metadata header and path,
         /// which nested calls from the child serving it carry (see <see cref="MetadataServedBy"/>).
         /// </summary>
-        public static ChildLease AcquireChild(string metadata, string path)
+        public static ChildLease AcquireChild(string metadata, string path, string account)
         {
             var lease = AcquireChild();
+            Serving(lease, metadata, path, account);
+            return lease;
+        }
+
+        /// <summary>
+        /// For the usage log: notes the request a lease is for, which the nested calls its child makes meanwhile
+        /// belong to (see <see cref="MetadataServedBy"/> and <see cref="AccountServedBy"/>).
+        /// </summary>
+        public static void Serving(ChildLease lease, string metadata, string path, string account)
+        {
             lease.Metadata = metadata;
             lease.Path = path;
+            lease.Account = account;
             lock (lockObject)
-                activeLeases.Add(lease);
-            return lease;
+            {
+                if (!activeLeases.Contains(lease))
+                    activeLeases.Add(lease);
+            }
         }
 
         /// <summary>
@@ -175,6 +188,7 @@ namespace rhino.compute
             public int Port { get; }
             public string Metadata { get; internal set; }
             public string Path { get; internal set; }
+            public string Account { get; internal set; }
 
             public void Dispose()
             {
@@ -231,6 +245,33 @@ namespace rhino.compute
                         serving = lease;
                 }
                 return serving?.Metadata;
+            }
+        }
+
+        /// <summary>
+        /// The account a nested call from the child on this port is billed to: that of the requests the child is
+        /// serving. Claimed, from the child, says which when they are for different accounts; it is never taken on
+        /// its own word, since a script in the child can send anything. Null rather than a guess when they differ
+        /// and the claim names none of them, as for a call no code in the child could label.
+        /// </summary>
+        public static string AccountServedBy(int port, string claimed)
+        {
+            lock (lockObject)
+            {
+                string account = null;
+                bool any = false, differ = false;
+                foreach (var lease in activeLeases)
+                {
+                    if (lease.Port != port)
+                        continue;
+                    if (claimed != null && lease.Account == claimed)
+                        return claimed;
+                    if (any && lease.Account != account)
+                        differ = true;
+                    account = lease.Account;
+                    any = true;
+                }
+                return differ ? null : account;
             }
         }
 
