@@ -105,7 +105,11 @@ def ComputeFetch(endpoint, arglist):
     if apiKey:
         headers['RhinoComputeKey'] = apiKey
     r = requests.post(posturl, data=postdata, headers=headers)
-    return r.json()
+    try:
+        return r.json()
+    except ValueError:
+        r.raise_for_status()
+        raise
 
 
 def PythonEvaluate(script, inputs, output_names):
